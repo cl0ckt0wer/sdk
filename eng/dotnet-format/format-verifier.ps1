@@ -12,7 +12,10 @@ Param(
 
 if ($stage -eq "prepare") {
     Write-Output "$(Get-Date) - Building dotnet-format."
+    $buildTimer = [System.Diagnostics.Stopwatch]::StartNew()
     .\build.cmd -c Release $runtimeSourceProperties
+    $buildTimer.Stop()
+    Write-Output "$(Get-Date) - Building dotnet-format completed in $($buildTimer.Elapsed.ToString('hh\:mm\:ss\.ff'))."
 }
 
 $currentLocation = Get-Location
@@ -37,14 +40,18 @@ try {
 
     if ($stage -eq "prepare") {
         Write-Output "$(Get-Date) - Cloning $repoName."
+        $cloneTimer = [System.Diagnostics.Stopwatch]::StartNew()
         git.exe init
         git.exe remote add origin $repo
         git.exe fetch --progress --no-tags --depth=1 origin $sha
         git.exe checkout $sha
+        $cloneTimer.Stop()
+        Write-Output "$(Get-Date) - Cloning completed in $($cloneTimer.Elapsed.ToString('hh\:mm\:ss\.ff'))."
     }
 
     # We invoke build.ps1 ourselves because running `restore.cmd` invokes the build.ps1
     # in a child process which means added .NET Core SDKs aren't visible to this process.
+    $restoreTimer = [System.Diagnostics.Stopwatch]::StartNew()
     if (Test-Path '.\eng\Build.ps1') {
         Write-Output "$(Get-Date) - Running Build.ps1 -restore"
         .\eng\Build.ps1 -restore
@@ -53,6 +60,8 @@ try {
         Write-Output "$(Get-Date) - Running Build.ps1 -restore"
         .\eng\common\Build.ps1 -restore
     }
+    $restoreTimer.Stop()
+    Write-Output "$(Get-Date) - Restore completed in $($restoreTimer.Elapsed.ToString('hh\:mm\:ss\.ff'))."
 
     if ($stage -eq "prepare" -or $stage -eq "format-workspace") {
         Write-Output "$(Get-Date) - Finding solutions."
@@ -72,6 +81,7 @@ try {
 
             if ($stage -eq "prepare") {
                 Write-Output "$(Get-Date) - $solutionFile - Restoring"
+                $slnRestoreTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
                 # Restore the solution either with the repo local sdk or optionally with the dotnet/format SDK.
                 if ($useParentSdk) {
@@ -79,12 +89,17 @@ try {
                 } else {
                     dotnet.exe restore $solution
                 }
+                $slnRestoreTimer.Stop()
+                Write-Output "$(Get-Date) - $solutionFile - Restore completed in $($slnRestoreTimer.Elapsed.ToString('hh\:mm\:ss\.ff'))."
             }
 
             if ($stage -eq "format-workspace") {
                 Write-Output "$(Get-Date) - $solutionFile - Formatting Workspace"
+                $formatTimer = [System.Diagnostics.Stopwatch]::StartNew()
                 $output = & $parentDotNetPath "$dllPath" $solution --no-restore -v diag --verify-no-changes | Out-String
+                $formatTimer.Stop()
                 Write-Output $output.TrimEnd()
+                Write-Output "$(Get-Date) - $solutionFile - Formatting completed in $($formatTimer.Elapsed.ToString('hh\:mm\:ss\.ff'))."
 
                 # Ignore CheckFailedExitCode since we don't expect these repos to be properly formatted.
                 if ($LastExitCode -ne 0 -and $LastExitCode -ne 2) {
@@ -111,8 +126,11 @@ try {
 
     if ($stage -eq "format-folder") {
         Write-Output "$(Get-Date) - $folderName - Formatting Folder"
+        $folderTimer = [System.Diagnostics.Stopwatch]::StartNew()
         $output = & $parentDotNetPath "$dllPath" whitespace $repoPath --folder -v diag --verify-no-changes | Out-String
+        $folderTimer.Stop()
         Write-Output $output.TrimEnd()
+        Write-Output "$(Get-Date) - $folderName - Formatting Folder completed in $($folderTimer.Elapsed.ToString('hh\:mm\:ss\.ff'))."
 
         # Ignore CheckFailedExitCode since we don't expect these repos to be properly formatted.
         if ($LastExitCode -ne 0 -and $LastExitCode -ne 2) {
