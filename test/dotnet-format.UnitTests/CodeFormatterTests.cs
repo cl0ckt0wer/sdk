@@ -166,7 +166,7 @@ namespace Microsoft.CodeAnalysis.Tools.Tests
                 expectedFileCount: 0);
         }
 
-        [MSBuildFact(Skip = "https://github.com/dotnet/sdk/issues/54249")]
+        [MSBuildFact(AlwaysSkip = "https://github.com/dotnet/sdk/issues/54249")]
         public async Task FSharpProjectsDoNotCreateException()
         {
             var log = await TestFormatWorkspaceAsync(
