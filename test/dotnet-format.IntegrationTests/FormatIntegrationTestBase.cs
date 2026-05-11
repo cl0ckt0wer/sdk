@@ -34,6 +34,14 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
     /// </summary>
     protected virtual bool RunInPRValidation => false;
 
+    /// <summary>
+    /// When true (default), restore uses the repo's own build script (eng/build.sh or eng/Build.ps1)
+    /// which installs the correct SDK version and performs an Arcade-level restore.
+    /// When false, restore uses the SDK under test's "dotnet restore" directly.
+    /// Override to false for repos that don't use Arcade (e.g. project-system).
+    /// </summary>
+    protected virtual bool UseRepoBuildScript => true;
+
     protected FormatIntegrationTestBase(ITestOutputHelper output)
     {
         _output = output;
@@ -139,18 +147,76 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
 
     private void Restore()
     {
-        var solutionPath = FindSolution();
-        _output.WriteLine($"Restoring {solutionPath}...");
         var sw = Stopwatch.StartNew();
+
+        if (UseRepoBuildScript)
+        {
+            RestoreWithBuildScript();
+        }
+        else
+        {
+            RestoreWithDotnet();
+        }
+
+        sw.Stop();
+        _output.WriteLine($"Restore completed in {sw.Elapsed:hh\\:mm\\:ss\\.ff}");
+    }
+
+    /// <summary>
+    /// Restores using the repo's Arcade build script, which installs the correct SDK
+    /// version from global.json and performs an Arcade-level restore.
+    /// </summary>
+    private void RestoreWithBuildScript()
+    {
+        string scriptPath;
+        string fileName;
+        string arguments;
+
+        if (OperatingSystem.IsWindows())
+        {
+            // Prefer eng/Build.ps1, fall back to eng/common/Build.ps1
+            var engBuild = Path.Combine(_repoPath!, "eng", "Build.ps1");
+            var commonBuild = Path.Combine(_repoPath!, "eng", "common", "Build.ps1");
+
+            scriptPath = File.Exists(engBuild) ? engBuild : commonBuild;
+            fileName = "powershell";
+            arguments = $"-ExecutionPolicy ByPass -NoProfile -File \"{scriptPath}\" -restore";
+        }
+        else
+        {
+            var engBuild = Path.Combine(_repoPath!, "eng", "build.sh");
+            var commonBuild = Path.Combine(_repoPath!, "eng", "common", "build.sh");
+
+            scriptPath = File.Exists(engBuild) ? engBuild : commonBuild;
+            fileName = "bash";
+            arguments = $"{scriptPath} --restore";
+        }
+
+        if (!File.Exists(scriptPath))
+        {
+            _output.WriteLine($"Build script not found at {scriptPath}, falling back to dotnet restore.");
+            RestoreWithDotnet();
+            return;
+        }
+
+        _output.WriteLine($"Restoring with build script: {scriptPath}");
+        RunProcess(fileName, arguments);
+    }
+
+    /// <summary>
+    /// Restores using the SDK under test's "dotnet restore" command directly.
+    /// Used for repos that don't use Arcade infrastructure.
+    /// </summary>
+    private void RestoreWithDotnet()
+    {
+        var solutionPath = FindSolution();
+        _output.WriteLine($"Restoring {solutionPath} with dotnet restore...");
 
         new DotnetRestoreCommand(_output, solutionPath)
             .WithWorkingDirectory(_repoPath!)
             .Execute("--property:NuGetAudit=false")
             .Should()
             .Pass();
-
-        sw.Stop();
-        _output.WriteLine($"Restore completed in {sw.Elapsed:hh\\:mm\\:ss\\.ff}");
     }
 
     private void RunProcess(string fileName, string arguments)
