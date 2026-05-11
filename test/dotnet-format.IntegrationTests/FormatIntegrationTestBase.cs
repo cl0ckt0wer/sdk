@@ -145,7 +145,7 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
 
         new DotnetRestoreCommand(_output, solutionPath)
             .WithWorkingDirectory(_repoPath!)
-            .Execute()
+            .Execute("--property:NuGetAudit=false")
             .Should()
             .Pass();
 
