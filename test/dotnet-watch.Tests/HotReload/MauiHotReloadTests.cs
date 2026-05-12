@@ -110,6 +110,45 @@ public class MauiHotReloadTests(ITestOutputHelper logger) : DotNetWatchTestBase(
         await App.WaitUntilOutputContains("Device: test-device-1");
     }
 
+    /// <summary>
+    /// Tests that selecting a target framework THEN a device works without hanging.
+    /// This exercises both prompts sequentially through the KeyPressedAnsiConsole path.
+    /// </summary>
+    [Fact]
+    public async Task SelectsFrameworkThenDevice()
+    {
+        var testAsset = TestAssets.CopyTestAsset("DotnetRunDevices")
+            .WithSource();
+
+        var tfm = ToolsetInfo.CurrentTargetFramework;
+
+        // Start watch WITHOUT --framework so TFM selection prompt appears first
+        App.Start(testAsset, [], testFlags: TestFlags.ReadKeyFromStdin);
+
+        // Wait for the target framework selection prompt
+        await App.WaitUntilOutputContains(Resources.SelectTargetFrameworkPrompt);
+
+        // Type to search for the current TFM and select it
+        foreach (var c in tfm)
+        {
+            App.SendKey(c);
+        }
+        App.SendKey('\r');
+
+        // Wait for the device selection prompt (second prompt after TFM)
+        await App.WaitUntilOutputContains(Resources.SelectDevicePrompt);
+
+        // Type to search for "test-device-1" and select it
+        foreach (var c in "test-device-1")
+        {
+            App.SendKey(c);
+        }
+        App.SendKey('\r');
+
+        // The app should launch and print the selected device
+        await App.WaitUntilOutputContains("Device: test-device-1");
+    }
+
     [Fact]
     public async Task AutoSelectsSingleDevice()
     {

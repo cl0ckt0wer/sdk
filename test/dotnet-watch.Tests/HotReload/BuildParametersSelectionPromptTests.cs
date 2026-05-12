@@ -5,7 +5,7 @@ using SpectreTestConsole = Spectre.Console.Testing.TestConsole;
 
 namespace Microsoft.DotNet.Watch.UnitTests;
 
-public class BuildParametersSelectionPromptTests
+public class BuildParametersSelectionPromptTests(ITestOutputHelper output)
 {
     private static DeviceInfo[] CreateTestDevices() =>
     [
@@ -185,6 +185,60 @@ public class BuildParametersSelectionPromptTests
         var result = await prompt.SelectDeviceAsync(devices, CancellationToken.None);
         Assert.Equal("emulator-5555", result.Id);
         Assert.Equal("android-x64", result.RuntimeIdentifier);
+    }
+
+    [Fact]
+    public async Task SelectsFrameworkThenDevice()
+    {
+        var console = new SpectreTestConsole();
+        console.Profile.Capabilities.Interactive = true;
+
+        // Keys for framework prompt (select first)
+        console.Input.PushKey(ConsoleKey.Enter);
+        // Keys for device prompt (select first device)
+        console.Input.PushKey(ConsoleKey.Enter);
+
+        var frameworks = new[] { "net10.0-android", "net10.0-ios" };
+        var devices = CreateTestDevices();
+        var prompt = new SpectreBuildParametersSelectionPrompt(console);
+
+        var framework = await prompt.SelectTargetFrameworkAsync(frameworks, CancellationToken.None);
+        Assert.Equal("net10.0-android", framework);
+
+        var device = await prompt.SelectDeviceAsync(devices, CancellationToken.None);
+        Assert.Equal(devices[0], device);
+    }
+
+    [Fact]
+    public async Task SelectsFrameworkThenDevice_KeyPressedAnsiConsole()
+    {
+        var testConsole = new TestConsole(output);
+        using var prompt = new SpectreBuildParametersSelectionPrompt((IConsole)testConsole);
+
+        var frameworks = new[] { "net10.0-android", "net10.0-ios" };
+        var devices = CreateTestDevices();
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // Start framework prompt — press key from background thread like PhysicalConsole does
+        var frameworkTask = prompt.SelectTargetFrameworkAsync(frameworks, cts.Token);
+        await Task.Run(() =>
+            testConsole.PressKey(new ConsoleKeyInfo('\r', ConsoleKey.Enter, shift: false, alt: false, control: false)));
+        var framework = await frameworkTask;
+        Assert.Equal("net10.0-android", framework);
+
+        // Simulate work between prompts (e.g. ComputeAvailableDevices MSBuild target)
+        await Task.Delay(100);
+
+        // Start device prompt — press keys from background thread
+        var deviceTask = prompt.SelectDeviceAsync(devices, cts.Token);
+        await Task.Run(() =>
+        {
+            testConsole.PressKey(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, shift: false, alt: false, control: false));
+            testConsole.PressKey(new ConsoleKeyInfo('\r', ConsoleKey.Enter, shift: false, alt: false, control: false));
+        });
+        var device = await deviceTask;
+        Assert.Equal(devices[1], device);
     }
 
     [Fact]
