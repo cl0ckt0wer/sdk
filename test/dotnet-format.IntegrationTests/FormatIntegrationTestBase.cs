@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
+using Microsoft.NET.TestFramework;
 using Microsoft.NET.TestFramework.Commands;
 
 namespace Microsoft.DotNet.Format.IntegrationTests;
@@ -36,11 +37,16 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
 
     /// <summary>
     /// When true (default), restore uses the repo's own build script (eng/build.sh or eng/Build.ps1)
-    /// which installs the correct SDK version and performs an Arcade-level restore.
-    /// When false, restore uses the SDK under test's "dotnet restore" directly.
+    /// which installs the correct SDK version and performs an Arcade-level restore, then uses the
+    /// repo-local dotnet to run "dotnet restore" on the solution.
+    /// When false, restore uses the SDK under test's "dotnet restore" directly with
+    /// the repo's nuget.config.
     /// Override to false for repos that don't use Arcade (e.g. project-system).
     /// </summary>
     protected virtual bool UseRepoBuildScript => true;
+
+    /// <summary>Path to the SDK under test's dotnet host.</summary>
+    private string ParentDotNetPath => SdkTestContext.Current.ToolsetUnderTest.DotNetHostPath;
 
     protected FormatIntegrationTestBase(ITestOutputHelper output)
     {
@@ -59,8 +65,10 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
         }
 
         Directory.CreateDirectory(_repoPath);
+
         CloneRepo();
         Restore();
+        RemoveGlobalJson();
 
         return default;
     }
@@ -145,17 +153,39 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
         _output.WriteLine($"Clone completed in {sw.Elapsed:hh\\:mm\\:ss\\.ff}");
     }
 
+    /// <summary>
+    /// Removes the repo's global.json so that the parent SDK (the SDK under test) is
+    /// used for "dotnet format" rather than the repo's pinned SDK version.
+    /// This must be called after restore (which needs global.json to install the right SDK).
+    /// </summary>
+    private void RemoveGlobalJson()
+    {
+        var globalJson = Path.Combine(_repoPath!, "global.json");
+        if (File.Exists(globalJson))
+        {
+            File.Delete(globalJson);
+            _output.WriteLine("Removed global.json to use parent SDK for formatting.");
+        }
+    }
+
     private void Restore()
     {
         var sw = Stopwatch.StartNew();
 
         if (UseRepoBuildScript)
         {
-            RestoreWithBuildScript();
+            // For Arcade repos, the build script (eng/build.sh --restore) installs the
+            // correct SDK from global.json and performs a full Arcade-level restore of
+            // all solution projects. No additional dotnet restore is needed.
+            RunBuildScriptRestore();
         }
         else
         {
-            RestoreWithDotnet();
+            // For non-Arcade repos (e.g. project-system), restore the solution using the
+            // parent SDK with the repo's nuget.config. This matches the original
+            // pipeline's "useParentSdk" behavior.
+            var solutionPath = FindSolution();
+            RestoreWithParentSdk(solutionPath);
         }
 
         sw.Stop();
@@ -163,10 +193,14 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
     }
 
     /// <summary>
-    /// Restores using the repo's Arcade build script, which installs the correct SDK
-    /// version from global.json and performs an Arcade-level restore.
+    /// Runs the repo's Arcade build script (eng/build.sh or eng/Build.ps1) with --restore.
+    /// This installs the correct SDK version from global.json and performs an Arcade-level
+    /// restore. Skipped silently if no build script is found.
+    /// The process runs with a clean SDK environment to avoid conflicts with the parent SDK.
+    /// Restore failures are logged but not fatal — FormatFolder tests don't require restore,
+    /// and FormatWorkspace will fail at format time with a clear error if restore is incomplete.
     /// </summary>
-    private void RestoreWithBuildScript()
+    private void RunBuildScriptRestore()
     {
         string scriptPath;
         string fileName;
@@ -174,7 +208,6 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
 
         if (OperatingSystem.IsWindows())
         {
-            // Prefer eng/Build.ps1, fall back to eng/common/Build.ps1
             var engBuild = Path.Combine(_repoPath!, "eng", "Build.ps1");
             var commonBuild = Path.Combine(_repoPath!, "eng", "common", "Build.ps1");
 
@@ -194,33 +227,49 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
 
         if (!File.Exists(scriptPath))
         {
-            _output.WriteLine($"Build script not found at {scriptPath}, falling back to dotnet restore.");
-            RestoreWithDotnet();
+            _output.WriteLine($"No build script found, skipping Arcade restore.");
             return;
         }
 
-        _output.WriteLine($"Restoring with build script: {scriptPath}");
-        RunProcess(fileName, arguments);
+        _output.WriteLine($"Running build script restore: {scriptPath}");
+        RunProcess(fileName, arguments, cleanSdkEnvironment: true, throwOnError: false);
     }
 
     /// <summary>
-    /// Restores using the SDK under test's "dotnet restore" command directly.
-    /// Used for repos that don't use Arcade infrastructure.
+    /// Restores the solution using the SDK under test's dotnet with the repo's nuget.config.
+    /// Used for repos that don't use Arcade infrastructure (e.g. project-system).
+    /// This matches the original pipeline's "useParentSdk" behavior.
+    /// Failures are logged but not fatal — some feeds may require authentication that
+    /// is unavailable in public CI environments.
     /// </summary>
-    private void RestoreWithDotnet()
+    private void RestoreWithParentSdk(string solutionPath)
     {
-        var solutionPath = FindSolution();
-        _output.WriteLine($"Restoring {solutionPath} with dotnet restore...");
+        var nugetConfig = Path.Combine(_repoPath!, "nuget.config");
+        _output.WriteLine($"Restoring {Path.GetFileName(solutionPath)} with parent SDK: {ParentDotNetPath}");
 
-        new DotnetRestoreCommand(_output, solutionPath)
-            .WithWorkingDirectory(_repoPath!)
-            .Execute("--property:NuGetAudit=false")
-            .Should()
-            .Pass();
+        var args = File.Exists(nugetConfig)
+            ? $"restore \"{solutionPath}\" --configfile \"{nugetConfig}\""
+            : $"restore \"{solutionPath}\"";
+
+        RunProcess(ParentDotNetPath, args, throwOnError: false);
     }
 
-    private void RunProcess(string fileName, string arguments)
+    private void RunProcess(string fileName, string arguments, bool cleanSdkEnvironment = false, bool throwOnError = true)
     {
+        // When isolating from the parent SDK, use 'env -i' on Unix to start with
+        // a minimal environment. This prevents any inherited DOTNET_*, MSBUILD_*, or
+        // PATH entries from causing SDK resolver conflicts between the parent SDK
+        // and the repo's own SDK.
+        if (cleanSdkEnvironment && !OperatingSystem.IsWindows())
+        {
+            var envArgs = $"-i HOME={Environment.GetEnvironmentVariable("HOME")} " +
+                          $"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " +
+                          $"DOTNET_MULTILEVEL_LOOKUP=0 " +
+                          $"{fileName} {arguments}";
+            fileName = "env";
+            arguments = envArgs;
+        }
+
         var psi = new ProcessStartInfo
         {
             FileName = fileName,
@@ -241,7 +290,14 @@ public abstract class FormatIntegrationTestBase : IAsyncLifetime
         {
             _output.WriteLine(stdout);
             _output.WriteLine(stderr);
-            throw new InvalidOperationException($"'{fileName} {arguments}' failed with exit code {process.ExitCode}");
+
+            if (throwOnError)
+            {
+                throw new InvalidOperationException(
+                    $"Command '{fileName} {arguments}' exited with code {process.ExitCode}");
+            }
+
+            _output.WriteLine($"Warning: Command '{fileName} {arguments}' exited with code {process.ExitCode} (non-fatal).");
         }
     }
 
